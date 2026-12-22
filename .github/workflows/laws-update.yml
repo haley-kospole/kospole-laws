@@ -1,0 +1,67 @@
+name: 법령 자동갱신
+
+on:
+  schedule:
+    - cron: '0 23 * * *'   # 한국시간 오전 8시
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: laws-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 법령 저장소(legalize-kr) 받기 — 필요한 법령만
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/legalize-kr/legalize-kr.git /tmp/lk
+          cd /tmp/lk
+          git sparse-checkout init --cone
+          python3 - <<'PY' > /tmp/folders.txt
+          import json
+          c = json.load(open('${{ github.workspace }}/laws.json', encoding='utf-8'))
+          for x in c['분류']:
+              for l in x['법령']:
+                  print('kr/' + l['폴더'])
+          PY
+          xargs -a /tmp/folders.txt git sparse-checkout set
+          git checkout
+
+      - name: PDF 처리기 설치
+        run: pip install --quiet pypdf
+
+      - name: 알리오 새 지침 확인
+        id: guides
+        continue-on-error: true      # 알리오가 막혀도 법령 갱신은 계속한다
+        run: python update_guides.py
+
+      - name: 페이지 다시 만들기
+        run: python build_laws.py /tmp/lk index.html
+
+      - name: 바뀐 것이 있으면 커밋
+        run: |
+          git config user.name "laws-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html guides
+          if git diff --staged --quiet; then
+            echo "변경 없음"
+          else
+            git commit -m "법령 자동갱신 $(TZ=Asia/Seoul date +%F)"
+            git push
+          fi
+
+      - name: 지침 갱신 실패 알림
+        if: steps.guides.outcome == 'failure'
+        run: |
+          echo "::error::알리오 지침 갱신에 실패한 항목이 있습니다. '알리오 새 지침 확인' 단계를 보세요."
+          exit 1
