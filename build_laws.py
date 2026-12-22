@@ -235,6 +235,74 @@ def collect_extra(data):
     return data
 
 
+def today_kr():
+    import datetime
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=9)).date().isoformat()
+
+
+def staged_dates(raw, pub, num):
+    """그 개정의 부칙 시행일 조항에서 '공포 후 N개월이 경과한 날', '○년 ○월 ○일부터' 를 날짜로 푼다.
+
+    한 법이 조문별로 날짜를 나눠 시행될 때, 원본 자료에는 첫 시행일만 적혀 있어 필요하다."""
+    import datetime, calendar
+    m = None
+    for m in re.finditer(r'(?m)^부칙[^\n]*<제%s호[^>\n]*>[ \t]*$' % re.escape(num), raw):
+        pass
+    if not m or not pub:
+        return []
+    body = raw[m.end():]
+    body = re.split(r'(?m)^부칙', body)[0].strip()
+    body = re.split(r'(?m)^제2조', body)[0]
+    if '시행' not in body[:200]:
+        return []
+    y, mo, d = map(int, pub.split('-'))
+    out = []
+    for n, unit in re.findall(r'공포\s*후\s*(\d+)\s*(년|개월|일)이?\s*경과한\s*날', body):
+        n = int(n)
+        if unit == '일':
+            t = datetime.date(y, mo, d) + datetime.timedelta(days=n + 1)
+        else:
+            k = mo - 1 + n * (12 if unit == '년' else 1)
+            yy, mm = y + k // 12, k % 12 + 1
+            t = datetime.date(yy, mm, min(d, calendar.monthrange(yy, mm)[1])) + datetime.timedelta(days=1)
+        out.append(t.isoformat())
+    for a, b, c in re.findall(r'(\d{4})년\s*(\d+)월\s*(\d+)일', body):
+        try:
+            out.append(datetime.date(int(a), int(b), int(c)).isoformat())
+        except ValueError:
+            pass
+    return [x for x in out if x >= pub]
+
+
+def pick_versions(repo, rel, today):
+    """[(본문, 메타, 개정구분, 표시 시행일)] — 현행과 직전본.
+
+    · 현행 본문 = 이미 시행된 개정 가운데 가장 나중에 공포된 판 (앞선 개정이 모두 합쳐진 글).
+      시행일만 보고 고르면, 먼저 공포되고 늦게 시행된 옛 글이 현행으로 잡힌다.
+    · 표시 시행일 = 오늘까지 도래한 시행일 중 가장 늦은 날 (법제처 표기와 같음)."""
+    vs = []
+    for h, rev in (versions(repo, rel, PREV_VERSIONS) or [('HEAD', '')]):
+        raw = git(repo, 'show', '%s:%s' % (h, rel)) if h != 'HEAD' else \
+            open(os.path.join(repo, rel), encoding='utf-8').read()
+        if not raw:
+            continue
+        meta = front_meta(split_front(raw)[0])
+        eff, pub = meta.get('시행일자', ''), meta.get('공포일자', '')
+        if not eff or eff > today:
+            continue                                   # 아직 시행 전
+        num = str(meta.get('공포번호', '')).strip("'\"")
+        done = [eff] + [x for x in staged_dates(raw, pub, num) if x <= today]
+        vs.append([raw, meta, rev, max(done), pub, int(num) if num.isdigit() else 0])
+    vs.sort(key=lambda v: (v[4], v[5]), reverse=True)  # 공포일 → 공포번호
+    for i in range(len(vs)):
+        vs[i][3] = max(v[3] for v in vs[i:])
+    out = []
+    for v in vs:
+        if not out or v[3] < out[-1][3]:
+            out.append(v)
+    return [v[:4] for v in out[:KEEP_VERSIONS]]
+
+
 def collect(repo, conf):
     kr = os.path.join(repo, 'kr')
     units, regs, missing = [], [], []
@@ -252,19 +320,8 @@ def collect(repo, conf):
             alias = (law.get('약칭') or '').split()
             for stem in stems:
                 rel = 'kr/%s/%s.md' % (folder, stem)
-                vers = versions(repo, rel, PREV_VERSIONS) or [('HEAD', '')]
-                seen_dates = set()
-                for i, (h, rev) in enumerate(vers):
-                    raw = git(repo, 'show', '%s:%s' % (h, rel)) if h != 'HEAD' else \
-                        open(os.path.join(repo, rel), encoding='utf-8').read()
-                    if not raw:
-                        continue
-                    meta = front_meta(split_front(raw)[0])
+                for raw, meta, rev, date in pick_versions(repo, rel, today_kr()):
                     name = meta.get('제목') or folder
-                    date = meta.get('시행일자', '')
-                    if date in seen_dates:
-                        continue
-                    seen_dates.add(date)
                     us, _ = parse_md(raw, name, cat, date, rev or '현행')
                     if not us:
                         continue
@@ -274,7 +331,7 @@ def collect(repo, conf):
                                  'arts': len([u for u in us if u['kind'] == '조문']),
                                  'lk': law_kind(stem), 'al': al,
                                  'dept': meta.get('소관부처', ''),
-                                 'pub': meta.get('공포일자', ''),
+                                 'pub': meta.get('공포일자', ''), 'num': str(meta.get('공포번호', '')).strip("'\""),
                                  'alio': 'https://www.law.go.kr/법령/' + re.sub(r'\s+', '', name)})
                     units.extend(us)
     # 현행 표시
@@ -339,7 +396,7 @@ JS_PATCHES = [
      "    put(k,r);\n    String(r.al||'').split(' ').forEach(function(a){ a=normReg(a); if(a.length>=3 && !regIndex[a]) regIndex[a]=r; });\n"),
     # 홈
     ("var QUICK=['여비 숙박비','연차휴가','경조사 휴가','법인카드','출장','징계','겸직 외부강의','복무 근무시간','채용','성과급'];",
-     "var QUICK=['고객만족도 조사','경영공시','임원 임기','내부감사','외부강의 사례금','사적이해관계자','정보공개 청구','개인정보 유출','기간제 2년','체육진흥투표권'];"),
+     "var QUICK=['고객만족도 조사','경영공시','임원 임기','임원 보수','안전관리등급','정보공개 청구','기록물 폐기','복리후생','수의계약','체육진흥투표권'];"),
     ("'<div class=\"rl-t\">내부규정<span", "'<div class=\"rl-t\">관련법령<span"),
     ("'<option value=\"date\"'+(state.sort==='date'?' selected':'')+'>제·개정일순</option>'",
      "'<option value=\"date\"'+(state.sort==='date'?' selected':'')+'>시행일순</option>'"),
@@ -381,6 +438,8 @@ JS_PATCHES = [
     # 의견 접수함은 사규 페이지용 → 이 페이지에서는 연습 모드
     ("var TALK_URL = 'https://script.google.com/macros/s/AKfycbxPT6Nzxg1LoAnelP_jXHU63xyM-pd67Ev6tp414JxMNLyiSgWyiFcBaBOMKtSsgbg/exec';",
      "var TALK_URL = '';"),
+    # 접수 창구가 연결되기 전에는 버튼을 숨긴다 (눌러도 아무에게도 전달되지 않으므로)
+    ("h.push('<button class=\"talkbtn',", "h.push('<button'+(TALK_URL?'':' hidden style=\"display:none\"')+' class=\"talkbtn',"),
     # 신구대조표 안내
     ("'<p>정관 제정본은 알리오에서 확인해 주세요.</p>'+", "'<p>이전 판은 국가법령정보센터 연혁법령에서 확인해 주세요.</p>'+"),
     ("rel=\"noopener\">알리오 원문 &#8599;</a>'+", "rel=\"noopener\">원문 &#8599;</a>'+"),
@@ -455,7 +514,7 @@ def main(argv):
     conf = json.load(open(os.path.join(HERE, 'laws.json'), encoding='utf-8'))
     cache = os.environ.get('LAWS_CACHE')
     import datetime
-    TODAY = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=9)).date().isoformat()   # 한국 날짜
+    TODAY = today_kr()
     if cache and os.path.exists(cache):
         data, missing = json.load(open(cache, encoding='utf-8')), []
     else:
@@ -475,14 +534,6 @@ def main(argv):
             x['cur'] = (x['date'] == inforce[x['reg']])
     data['regs'] = [r for r in data['regs'] if r['date'] <= TODAY or r['reg'] not in inforce]
     data['units'] = [u for u in data['units'] if u['date'] <= TODAY or u['reg'] not in inforce]
-    # 법령은 현행과 직전본만 남긴다 (지침은 전 버전 유지)
-    dates = {}
-    for r in data['regs']:
-        if r['lk'] != '지침':
-            dates.setdefault(r['reg'], set()).add(r['date'])
-    keep = {k: set(sorted(v, reverse=True)[:KEEP_VERSIONS]) for k, v in dates.items()}
-    data['regs'] = [r for r in data['regs'] if r['reg'] not in keep or r['date'] in keep[r['reg']]]
-    data['units'] = [u for u in data['units'] if u['reg'] not in keep or u['date'] in keep[u['reg']]]
     for i, u in enumerate(data['units']):
         u['id'] = i
     html = assemble(data)
