@@ -20,6 +20,7 @@ import subprocess
 import sys
 
 import page_base as R
+import guide_sections
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEEP_VERSIONS = 2   # 화면에 남길 판 수(현행+직전)
@@ -202,13 +203,26 @@ _G = json.load(open(os.path.join(GDIR, 'versions.json'), encoding='utf-8'))   # 
 EXTRA = [{
     'file': os.path.join(GDIR, v['file']), 'cat': CAT_G, 'name': _G['계열'][v['계열']]['name'],
     'date': v['date'], 'rev': v['rev'], 'dept': v['dept'], 'al': _G['계열'][v['계열']]['al'],
+    'form': _G['계열'][v['계열']].get('형식', ''),
     'url': 'https://www.alio.go.kr/etc/etcLawDtl.do?boardNo=%s&type=title&pageNo=1' % v['boardNo']}
     for k in _G['계열'] for v in _G['버전'] if v['계열'] == k]
+
+
+def extra_reg(e, us):
+    return {'reg': e['name'], 'cat': e['cat'], 'date': e['date'], 'rev': e['rev'],
+            'units': len(us), 'arts': len([u for u in us if u['kind'] == '조문']),
+            'lk': '지침', 'al': e['al'], 'dept': e['dept'], 'pub': e['date'], 'alio': e['url']}
 
 
 def collect_extra(data):
     import tempfile
     for e in EXTRA:
+        if e['form'] == '항목':                            # '제N조'가 없는 지침
+            us = guide_sections.units(open(e['file'], encoding='utf-8').read(),
+                                      e['name'], e['cat'], e['date'], e['rev'])
+            data['regs'].append(extra_reg(e, us))
+            data['units'].extend(us)
+            continue
         d = tempfile.mkdtemp()
         fn = os.path.join(d, '%s (%s년 %d월 %d일 %s).md' % (
             e['name'], e['date'][:4], int(e['date'][5:7]), int(e['date'][8:]), e['rev']))
@@ -220,10 +234,7 @@ def collect_extra(data):
         us = [u for u in us if u['kind'] in ('조문', '부칙')]
         for u in us:
             u['reg'], u['date'], u['rev'] = e['name'], e['date'], e['rev']
-        data['regs'].append({'reg': e['name'], 'cat': e['cat'], 'date': e['date'], 'rev': e['rev'],
-                             'units': len(us), 'arts': len([u for u in us if u['kind'] == '조문']),
-                             'lk': '지침', 'al': e['al'], 'dept': e['dept'], 'pub': e['date'],
-                             'alio': e['url']})
+        data['regs'].append(extra_reg(e, us))
         data['units'].extend(us)
     names = {e['name'] for e in EXTRA}
     for x in data['regs'] + data['units']:

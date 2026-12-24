@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""알리오 '공공기관 법령·지침' 게시판에서 지침 6종의 새 게시물을 찾아 guides/ 에 추가한다.
+"""알리오 '공공기관 법령·지침' 게시판에서 지침 7종의 새 게시물을 찾아 guides/ 에 추가한다.
 
     python update_guides.py
 
@@ -10,6 +10,7 @@
 import datetime, json, os, re, sys, tempfile, time
 import http.cookiejar, urllib.request
 import page_base as R
+import guide_sections
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GDIR = os.path.join(HERE, 'guides')
@@ -63,7 +64,7 @@ def norm(s):
 
 def family(title, fams):
     """제목 → 계열. 연도별 예산지침 같은 다른 문서는 None."""
-    t = norm(title)
+    t = re.sub(r'^\d{4}년도?', '', norm(title))
     for k, f in fams.items():
         if t.startswith(norm(f['name'])):
             return k
@@ -105,7 +106,9 @@ def to_text(blob):
     raise RuntimeError('한글·PDF 파일이 아닙니다')
 
 
-def articles(t):
+def articles(t, form=''):
+    if form == '항목':
+        return len(guide_sections.sections(t))
     return len(set(re.findall(r'^\s*(제\s*\d+조(?:의\s*\d+)?)\s*[\(（]', t, flags=re.M)))
 
 
@@ -136,8 +139,9 @@ def main():
                 raise RuntimeError('원문 첨부가 없습니다')
             text = to_text(al.get(DOWN % files[0]['fileNo']))
             mine = [v for v in vers if v['계열'] == k]
-            n = articles(text)
-            need = max([5] + [int(articles(read(v)) * 0.5) for v in mine[:1]]) if mine else 5
+            form = fams[k].get('형식', '')
+            n = articles(text, form)
+            need = max([5] + [int(articles(read(v), form) * 0.5) for v in mine[:1]]) if mine else 5
             if title_date(title) and mine and title_date(title) < min(v['date'] for v in mine):
                 need = 5                       # 옛 제정본은 조문이 적을 수 있다
             if n < need:
@@ -154,6 +158,10 @@ def main():
             date = cand[0]
             rev = ('제정' if '제정' in title else '개정안' if '개정안' in title
                    else '일부개정' if body_date(text) or title_date(title) else '알리오 게시')
+            if form == '항목':                         # 연도별 지침: '2027년도 개정'
+                y = re.match(r'\s*(\d{4}년도)', title)
+                rev = ((y.group(1) + ' ') if y else '') + ('개정' if '개정' in title else '')
+                rev = rev.strip() or '알리오 게시'
             fn = 'b%s.txt' % no
             open(os.path.join(GDIR, fn), 'w', encoding='utf-8').write(text)
             vers.append({'계열': k, 'date': date, 'rev': rev, 'boardNo': int(no), 'file': fn,
