@@ -181,6 +181,10 @@ def main():
         print('::warning::지침 추가 실패 —', b)
     for b in old:
         print('::notice::과거본 추가 안 됨 —', b)
+    if not bad:                                    # 화면의 '자료 갱신' 날짜 (한국시간)
+        kst = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=9)
+        with open(os.path.join(GDIR, 'checked.txt'), 'w', encoding='utf-8') as f:
+            f.write(kst.date().isoformat() + '\n')
     return 1 if bad else 0
 
 
